@@ -167,3 +167,4 @@ cogs/              แต่ละระบบแยกไฟล์: lineup, res
 - Upgrading: just replace the code and keep your `club.db` — the new `lang` columns are added automatically on startup.
 "# Club-Bots" 
 "# Club-Bots" 
+"# Club-Botsssss" 
