@@ -166,3 +166,4 @@ cogs/              แต่ละระบบแยกไฟล์: lineup, res
 - `/lineup` now supports only **4 / 5 / 7-a-side including the goalkeeper**. Pick `size`, then optionally a formation (e.g. `2-2` for 5, `3-2-1` for 7).
 - Upgrading: just replace the code and keep your `club.db` — the new `lang` columns are added automatically on startup.
 "# Club-Bots" 
+"# Club-Bots" 
