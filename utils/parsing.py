@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 
+from utils.i18n import tx
+
 # ───────────────────────── แผนการเล่น ─────────────────────────
 _POS_NAMES = {
     "DEF": {1: ["CB"], 2: ["LCB", "RCB"], 3: ["LCB", "CB", "RCB"],
@@ -22,13 +24,13 @@ _POS_NAMES = {
 }
 
 # หมวดที่ใช้โชว์ใน embed (บนลงล่าง = หน้าไปหลัง)
-LINE_META = {
-    "FWD": ("⚔️", "กองหน้า"),
-    "AM":  ("🎯", "กองกลางตัวรุก"),
-    "MID": ("⚙️", "กองกลาง"),
-    "DM":  ("🧱", "กองกลางตัวรับ"),
-    "DEF": ("🛡️", "กองหลัง"),
-    "GK":  ("🧤", "ผู้รักษาประตู"),
+LINE_META = {   # (emoji, ไทย, English)
+    "FWD": ("⚔️", "กองหน้า", "Forwards"),
+    "AM":  ("🎯", "กองกลางตัวรุก", "Attacking mid"),
+    "MID": ("⚙️", "กองกลาง", "Midfield"),
+    "DM":  ("🧱", "กองกลางตัวรับ", "Defensive mid"),
+    "DEF": ("🛡️", "กองหลัง", "Defence"),
+    "GK":  ("🧤", "ผู้รักษาประตู", "Goalkeeper"),
 }
 
 
@@ -43,16 +45,32 @@ class FormationError(ValueError):
     pass
 
 
-def parse_formation(text: str) -> tuple[str, list[Slot]]:
-    """'4-3-3' → ('4-3-3', [Slot GK, Slot LB, ...]) — เรียงจาก GK ไปกองหน้า"""
+def parse_formation(text: str, size: int | None = None, lang: str = "th") -> tuple[str, list[Slot]]:
+    """
+    '2-2', size=5 → ('2-2', [Slot GK, Slot LCB, ...]) — เรียงจาก GK ไปกองหน้า
+    size = จำนวนผู้เล่นรวมโกล (4 / 5 / 7) ถ้าระบุ ผลรวมของแผนต้องเท่ากับ size - 1
+    """
     cleaned = re.sub(r"\s+", "", text).replace("–", "-").replace("—", "-")
     if not re.fullmatch(r"\d(-\d){1,3}", cleaned):
-        raise FormationError("รูปแบบไม่ถูกต้อง ต้องเป็นเลขคั่นด้วยขีด เช่น `3-1-2`, `4-3-3`, `4-2-3-1` (2–4 แถว)")
+        raise FormationError(tx(
+            lang,
+            "รูปแบบไม่ถูกต้อง ต้องเป็นเลขคั่นด้วยขีด เช่น `2-2`, `3-2-1` (2–4 แถว)",
+            "Invalid format. Use numbers separated by dashes, e.g. `2-2`, `3-2-1` (2–4 rows)."))
     parts = [int(p) for p in cleaned.split("-")]
     if any(p < 1 or p > 5 for p in parts):
-        raise FormationError("แต่ละแถวต้องมี 1–5 คน")
-    if sum(parts) > 10:
-        raise FormationError("ผู้เล่นในสนาม (ไม่รวม GK) ต้องไม่เกิน 10 คน")
+        raise FormationError(tx(lang, "แต่ละแถวต้องมี 1–5 คน", "Each row must have 1–5 players."))
+    outfield = sum(parts)
+    if size is not None:
+        if outfield != size - 1:
+            raise FormationError(tx(
+                lang,
+                f"แผน `{cleaned}` มีผู้เล่นในสนาม {outfield} คน (รวมโกล {outfield + 1}) "
+                f"แต่โหมดนี้ต้องรวมโกล **{size}** คน (ในสนาม {size - 1})",
+                f"Formation `{cleaned}` has {outfield} outfield players ({outfield + 1} with the GK), "
+                f"but this mode needs **{size}** including the GK ({size - 1} outfield)."))
+    elif outfield > 10:
+        raise FormationError(tx(lang, "ผู้เล่นในสนาม (ไม่รวม GK) ต้องไม่เกิน 10 คน",
+                                "At most 10 outfield players (excluding the GK)."))
 
     if len(parts) == 2:
         lines = ["DEF", "FWD"]
@@ -91,7 +109,7 @@ class TimeParseError(ValueError):
     pass
 
 
-def parse_time(text: str, tz: tzinfo, now: datetime | None = None) -> datetime:
+def parse_time(text: str, tz: tzinfo, now: datetime | None = None, lang: str = "th") -> datetime:
     """
     รองรับ: '21:00', '21.00', '2100', '21', '21:00 น.', '9pm',
             'พรุ่งนี้ 21:00', '25/12 21:00', '21:00 25/12/2026'
@@ -118,7 +136,8 @@ def parse_time(text: str, tz: tzinfo, now: datetime | None = None) -> datetime:
           or re.fullmatch(r"(\d{1,2})(\d{2})", s)
           or re.fullmatch(r"(\d{1,2})\s*(am|pm)?", s))
     if not tm:
-        raise TimeParseError("อ่านเวลาไม่ออก ลองพิมพ์แบบ `21:00`, `พรุ่งนี้ 20:30` หรือ `25/12 21:00`")
+        raise TimeParseError(tx(lang, "อ่านเวลาไม่ออก ลองพิมพ์แบบ `21:00`, `พรุ่งนี้ 20:30` หรือ `25/12 21:00`",
+                                "Couldn't read that time. Try `21:00`, `tomorrow 20:30` or `25/12 21:00`."))
 
     groups = tm.groups()
     hour = int(groups[0])
@@ -129,7 +148,8 @@ def parse_time(text: str, tz: tzinfo, now: datetime | None = None) -> datetime:
     elif ampm == "am" and hour == 12:
         hour = 0
     if hour > 23 or minute > 59:
-        raise TimeParseError("ชั่วโมงต้องอยู่ระหว่าง 0–23 และนาที 0–59")
+        raise TimeParseError(tx(lang, "ชั่วโมงต้องอยู่ระหว่าง 0–23 และนาที 0–59",
+                                "Hours must be 0–23 and minutes 0–59."))
 
     if date_part:
         day, month = int(date_part.group(1)), int(date_part.group(2))
@@ -138,7 +158,7 @@ def parse_time(text: str, tz: tzinfo, now: datetime | None = None) -> datetime:
         try:
             result = datetime(year, month, day, hour, minute, tzinfo=tz)
         except ValueError as exc:
-            raise TimeParseError("วันที่ไม่ถูกต้อง") from exc
+            raise TimeParseError(tx(lang, "วันที่ไม่ถูกต้อง", "Invalid date.")) from exc
         if not date_part.group(3) and result < now - timedelta(days=1):
             result = result.replace(year=year + 1)  # พิมพ์ 01/01 ตอนปลายปี = ปีหน้า
         return result

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS lineups (
     guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
     formation TEXT NOT NULL, title TEXT, creator_id INTEGER NOT NULL,
     start_ts INTEGER, locked INTEGER DEFAULT 0, full_notified INTEGER DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL, lang TEXT DEFAULT 'th'
 );
 CREATE TABLE IF NOT EXISTS lineup_slots (
     lineup_id INTEGER NOT NULL, idx INTEGER NOT NULL,
@@ -48,14 +48,14 @@ CREATE TABLE IF NOT EXISTS applications (
     guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
     ign TEXT, position TEXT, experience TEXT, availability TEXT, about TEXT,
     status TEXT NOT NULL DEFAULT 'pending', reviewed_by INTEGER, note TEXT,
-    created_at INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER
+    created_at INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER, lang TEXT DEFAULT 'th'
 );
 CREATE TABLE IF NOT EXISTS scrims (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
     host_id INTEGER NOT NULL, start_ts INTEGER NOT NULL, mode TEXT NOT NULL,
     note TEXT, status TEXT NOT NULL DEFAULT 'open', opponent TEXT,
-    reminder_sent INTEGER DEFAULT 0, created_at INTEGER NOT NULL
+    reminder_sent INTEGER DEFAULT 0, created_at INTEGER NOT NULL, lang TEXT DEFAULT 'th'
 );
 CREATE TABLE IF NOT EXISTS scrim_players (
     scrim_id INTEGER NOT NULL, user_id INTEGER NOT NULL, user_name TEXT, joined_at INTEGER NOT NULL,
@@ -65,13 +65,15 @@ CREATE TABLE IF NOT EXISTS trainings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL, channel_id INTEGER, message_id INTEGER,
     title TEXT NOT NULL, start_ts INTEGER, created_by INTEGER NOT NULL,
-    closed INTEGER DEFAULT 0, created_at INTEGER NOT NULL
+    closed INTEGER DEFAULT 0, created_at INTEGER NOT NULL, lang TEXT DEFAULT 'th'
 );
 CREATE TABLE IF NOT EXISTS training_rsvp (
     training_id INTEGER NOT NULL, user_id INTEGER NOT NULL, status TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (training_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS user_prefs (user_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS guild_prefs (guild_id INTEGER PRIMARY KEY, lang TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_events_match ON match_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_matches_guild ON matches(guild_id);
 """
@@ -93,7 +95,34 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """club.db เก่าที่ยังไม่มีคอลัมน์ lang → เพิ่มให้เอง (ข้อมูลเดิมเป็นภาษาไทย)"""
+        for table in ("lineups", "applications", "scrims", "trainings"):
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if "lang" not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN lang TEXT DEFAULT 'th'")
+
+    # ═════════════════════ LANGUAGE ═════════════════════
+    def get_user_lang(self, user_id: int) -> str | None:
+        r = self._one("SELECT lang FROM user_prefs WHERE user_id = ?", (user_id,))
+        return r["lang"] if r else None
+
+    def set_user_lang(self, user_id: int, lang: str) -> None:
+        self._exec("INSERT INTO user_prefs (user_id, lang) VALUES (?, ?)"
+                   " ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang", (user_id, lang))
+
+    def get_guild_lang(self, guild_id: int | None) -> str | None:
+        if not guild_id:
+            return None
+        r = self._one("SELECT lang FROM guild_prefs WHERE guild_id = ?", (guild_id,))
+        return r["lang"] if r else None
+
+    def set_guild_lang(self, guild_id: int, lang: str) -> None:
+        self._exec("INSERT INTO guild_prefs (guild_id, lang) VALUES (?, ?)"
+                   " ON CONFLICT(guild_id) DO UPDATE SET lang = excluded.lang", (guild_id, lang))
 
     # ── ตัวช่วย ──
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
@@ -116,11 +145,11 @@ class Database:
         return f" AND {alias}.match_type IN ({marks})", tuple(types)
 
     # ═════════════════════ LINEUP ═════════════════════
-    def create_lineup(self, guild_id, channel_id, formation, title, creator_id, start_ts, slots) -> int:
+    def create_lineup(self, guild_id, channel_id, formation, title, creator_id, start_ts, slots, lang="th") -> int:
         cur = self._exec(
-            "INSERT INTO lineups (guild_id, channel_id, formation, title, creator_id, start_ts, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, channel_id, formation, title, creator_id, start_ts, _now()),
+            "INSERT INTO lineups (guild_id, channel_id, formation, title, creator_id, start_ts, created_at, lang)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, formation, title, creator_id, start_ts, _now(), lang),
         )
         lid = cur.lastrowid
         self.conn.executemany(
@@ -291,11 +320,11 @@ class Database:
         return self._one("SELECT COUNT(*) AS n FROM roster WHERE guild_id = ?", (guild_id,))["n"]
 
     # ═════════════════════ APPLICATIONS ═════════════════════
-    def add_application(self, guild_id, user_id, ign, position, experience, availability, about) -> int:
+    def add_application(self, guild_id, user_id, ign, position, experience, availability, about, lang="th") -> int:
         return self._exec(
-            "INSERT INTO applications (guild_id, user_id, ign, position, experience, availability, about, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, user_id, ign, position, experience, availability, about, _now()),
+            "INSERT INTO applications (guild_id, user_id, ign, position, experience, availability, about, created_at, lang)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, user_id, ign, position, experience, availability, about, _now(), lang),
         ).lastrowid
 
     def set_application_message(self, app_id: int, channel_id: int, message_id: int) -> None:
@@ -317,11 +346,11 @@ class Database:
                    (status, reviewer_id, note, app_id))
 
     # ═════════════════════ SCRIMS ═════════════════════
-    def add_scrim(self, guild_id, channel_id, host_id, start_ts, mode, note) -> int:
+    def add_scrim(self, guild_id, channel_id, host_id, start_ts, mode, note, lang="th") -> int:
         return self._exec(
-            "INSERT INTO scrims (guild_id, channel_id, host_id, start_ts, mode, note, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (guild_id, channel_id, host_id, start_ts, mode, note, _now()),
+            "INSERT INTO scrims (guild_id, channel_id, host_id, start_ts, mode, note, created_at, lang)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, host_id, start_ts, mode, note, _now(), lang),
         ).lastrowid
 
     def set_scrim_message(self, sid: int, message_id: int) -> None:
@@ -360,10 +389,11 @@ class Database:
         self._exec("UPDATE scrims SET reminder_sent = 1 WHERE id = ?", (sid,))
 
     # ═════════════════════ TRAINING ═════════════════════
-    def add_training(self, guild_id, channel_id, title, start_ts, created_by) -> int:
+    def add_training(self, guild_id, channel_id, title, start_ts, created_by, lang="th") -> int:
         return self._exec(
-            "INSERT INTO trainings (guild_id, channel_id, title, start_ts, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (guild_id, channel_id, title, start_ts, created_by, _now()),
+            "INSERT INTO trainings (guild_id, channel_id, title, start_ts, created_by, created_at, lang)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, title, start_ts, created_by, _now(), lang),
         ).lastrowid
 
     def set_training_message(self, tid: int, message_id: int) -> None:

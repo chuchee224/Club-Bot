@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 import discord
 from discord import app_commands
@@ -104,3 +105,18 @@ def can_send(channel: discord.abc.GuildChannel | None, me: discord.Member) -> bo
         return False
     perms = channel.permissions_for(me)
     return perms.send_messages and perms.embed_links and perms.view_channel
+
+
+# ───────────────────────── ภาษา / Language ─────────────────────────
+LANG_CHOICES = [
+    app_commands.Choice(name="🇹🇭 ไทย", value="th"),
+    app_commands.Choice(name="🇬🇧 English", value="en"),
+]
+LangChoice = Optional[app_commands.Choice[str]]
+
+
+def lang_option(func):
+    """ใส่ใต้ @app_commands.describe — เพิ่มตัวเลือก language (ไทย/English) ให้คำสั่ง
+    คำสั่งต้องมีพารามิเตอร์ `language: Optional[app_commands.Choice[str]] = None` เป็นตัวสุดท้าย"""
+    func = app_commands.describe(language="🌐 ภาษาที่ใช้ตอบ / Response language")(func)
+    return app_commands.choices(language=LANG_CHOICES)(func)

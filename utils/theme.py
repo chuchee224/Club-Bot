@@ -30,12 +30,18 @@ MEDALS = ["🥇", "🥈", "🥉"]
 FORM_ICON = {"W": "🟩", "D": "🟨", "L": "🟥"}
 RESULT_TEXT = {"W": "ชนะ", "D": "เสมอ", "L": "แพ้"}
 
-MATCH_TYPES = {
-    "league":   ("🏆", "แมตช์ทางการ"),
-    "cup":      ("🏅", "ทัวร์นาเมนต์"),
-    "friendly": ("🤝", "กระชับมิตร"),
-    "scrim":    ("🎮", "สกริม"),
+MATCH_TYPES = {   # (icon, ไทย, English)
+    "league":   ("🏆", "แมตช์ทางการ", "Official match"),
+    "cup":      ("🏅", "ทัวร์นาเมนต์", "Tournament"),
+    "friendly": ("🤝", "กระชับมิตร", "Friendly"),
+    "scrim":    ("🎮", "สกริม", "Scrim"),
 }
+
+
+def match_type(key: str, lang: str = "th") -> tuple[str, str]:
+    """→ (icon, ชื่อตามภาษา)"""
+    icon, th_name, en_name = MATCH_TYPES[key]
+    return icon, (en_name if lang == "en" else th_name)
 
 
 def club_name(guild: discord.Guild | None) -> str:

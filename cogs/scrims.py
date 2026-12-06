@@ -1,5 +1,5 @@
 """
-🎮 ระบบหาทีมอุ่นเครื่อง — /scrim
+🎮 ระบบหาทีมอุ่นเครื่อง — /scrim  (Scrim finder, Thai / English)
 ประกาศ + แท็ก @Scrim Ping → นักเตะกดลงชื่อ → โฮสต์กด "หาคู่ซ้อมได้แล้ว" → CLOSED อัตโนมัติ
 มีแจ้งเตือนก่อนเริ่ม และปิดประกาศที่หมดเวลาให้เอง
 """
@@ -7,24 +7,31 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from utils.guild import can_send, find_channel, find_role, is_staff, send, staff_only
+from utils.guild import can_send, find_channel, find_role, is_staff, lang_option, send, staff_only
+from utils.i18n import bi, norm, resolve, tx
 from utils.parsing import TimeParseError, parse_time
 from utils.theme import Color, bar, err, make_embed, ok, trunc, ts
 
 log = logging.getLogger("clubbot.scrims")
 
-STATUS = {
-    "open":      (Color.OPEN,   "🟢 **OPEN** — กำลังหาคู่ซ้อม ทีมไหนสนใจทักโฮสต์ได้เลย!"),
-    "closed":    (Color.CLOSED, "🔴 **CLOSED** — ได้คู่ซ้อมแล้ว"),
-    "cancelled": (Color.MUTED,  "⚫ **CANCELLED** — ยกเลิกแล้ว"),
-    "expired":   (Color.MUTED,  "⚪ **EXPIRED** — หมดเวลา ไม่ได้คู่ซ้อม"),
+STATUS = {  # (สี, ไทย, English)
+    "open":      (Color.OPEN,   "🟢 **OPEN** — กำลังหาคู่ซ้อม ทีมไหนสนใจทักโฮสต์ได้เลย!",
+                                "🟢 **OPEN** — looking for an opponent. Interested teams, DM the host!"),
+    "closed":    (Color.CLOSED, "🔴 **CLOSED** — ได้คู่ซ้อมแล้ว", "🔴 **CLOSED** — opponent found"),
+    "cancelled": (Color.MUTED,  "⚫ **CANCELLED** — ยกเลิกแล้ว", "⚫ **CANCELLED**"),
+    "expired":   (Color.MUTED,  "⚪ **EXPIRED** — หมดเวลา ไม่ได้คู่ซ้อม", "⚪ **EXPIRED** — time ran out, no opponent found"),
 }
+
+
+def _lang(scrim) -> str:
+    return norm(scrim["lang"])
 
 
 def _team_size(mode: str) -> int:
@@ -35,45 +42,53 @@ def _team_size(mode: str) -> int:
 
 
 def build_embed(guild, scrim, players) -> discord.Embed:
-    color, status_text = STATUS[scrim["status"]]
+    lang = _lang(scrim)
+    color, th_s, en_s = STATUS[scrim["status"]]
+    status_text = tx(lang, th_s, en_s)
     if scrim["status"] == "closed" and scrim["opponent"]:
         status_text += f": **{scrim['opponent']}**"
-    embed = make_embed(guild, "SCRIM FINDER", title=f"🎮  หาทีมอุ่นเครื่อง  ·  {scrim['mode']}",
+    embed = make_embed(guild, "SCRIM FINDER",
+                       title=tx(lang, f"🎮  หาทีมอุ่นเครื่อง  ·  {scrim['mode']}", f"🎮  Scrim finder  ·  {scrim['mode']}"),
                        description=f"> {status_text}", color=color)
-    embed.add_field(name="🕘  เวลา", value=f"{ts(scrim['start_ts'], 'F')}\n{ts(scrim['start_ts'], 'R')}", inline=True)
-    embed.add_field(name="🎯  โหมด", value=f"**{scrim['mode']}**", inline=True)
-    embed.add_field(name="📣  โฮสต์", value=f"<@{scrim['host_id']}>", inline=True)
+    embed.add_field(name=tx(lang, "🕘  เวลา", "🕘  Time"),
+                    value=f"{ts(scrim['start_ts'], 'F')}\n{ts(scrim['start_ts'], 'R')}", inline=True)
+    embed.add_field(name=tx(lang, "🎯  โหมด", "🎯  Mode"), value=f"**{scrim['mode']}**", inline=True)
+    embed.add_field(name=tx(lang, "📣  โฮสต์", "📣  Host"), value=f"<@{scrim['host_id']}>", inline=True)
     if scrim["opponent"]:
-        embed.add_field(name="⚔️  คู่ซ้อม", value=f"**{scrim['opponent']}**", inline=True)
+        embed.add_field(name=tx(lang, "⚔️  คู่ซ้อม", "⚔️  Opponent"), value=f"**{scrim['opponent']}**", inline=True)
     if scrim["note"]:
-        embed.add_field(name="📝  รายละเอียด", value=scrim["note"], inline=False)
+        embed.add_field(name=tx(lang, "📝  รายละเอียด", "📝  Details"), value=scrim["note"], inline=False)
 
     size = _team_size(scrim["mode"])
     if players:
         rows = []
         for i, p in enumerate(players, 1):
-            tag = "" if i <= size else "  *(สำรอง)*"
+            tag = "" if i <= size else tx(lang, "  *(สำรอง)*", "  *(sub)*")
             rows.append(f"`{i:>2}` <@{p['user_id']}>{tag}")
         roster = "\n".join(rows)
     else:
-        roster = "*ยังไม่มี — กด 🙋 พร้อมลงเล่น*"
-    embed.add_field(name=f"👥  นักเตะพร้อมลง  `{bar(min(len(players), size), size, size)}`  {len(players)}/{size}",
-                    value=roster, inline=False)
-    embed.set_footer(text=f"Scrim #{scrim['id']}  •  กด 🙋 เพื่อลงชื่อ / กดซ้ำเพื่อถอนชื่อ")
+        roster = tx(lang, "*ยังไม่มี — กด 🙋 พร้อมลงเล่น*", "*Nobody yet — press 🙋 Ready to play*")
+    embed.add_field(
+        name=f"{tx(lang, '👥  นักเตะพร้อมลง', '👥  Players ready')}  `{bar(min(len(players), size), size, size)}`  {len(players)}/{size}",
+        value=roster, inline=False)
+    embed.set_footer(text=f"Scrim #{scrim['id']}  •  " + tx(lang, "กด 🙋 เพื่อลงชื่อ / กดซ้ำเพื่อถอนชื่อ",
+                                                           "Press 🙋 to join / press again to withdraw"))
     return embed
 
 
 def build_view(scrim) -> discord.ui.View | None:
     if scrim["status"] not in ("open", "closed"):
         return None
+    lang = _lang(scrim)
     sid = scrim["id"]
     view = discord.ui.View(timeout=None)
-    view.add_item(ScrimButton(sid, "join", "พร้อมลงเล่น", "🙋", discord.ButtonStyle.primary))
+    view.add_item(ScrimButton(sid, "join", tx(lang, "พร้อมลงเล่น", "Ready to play"), "🙋", discord.ButtonStyle.primary))
     if scrim["status"] == "open":
-        view.add_item(ScrimButton(sid, "confirm", "หาคู่ซ้อมได้แล้ว", "✅", discord.ButtonStyle.success))
+        view.add_item(ScrimButton(sid, "confirm", tx(lang, "หาคู่ซ้อมได้แล้ว", "Opponent found"), "✅",
+                                  discord.ButtonStyle.success))
     else:
-        view.add_item(ScrimButton(sid, "reopen", "เปิดหาใหม่", "🔓", discord.ButtonStyle.secondary))
-    view.add_item(ScrimButton(sid, "cancel", "ยกเลิก", "🗑️", discord.ButtonStyle.danger))
+        view.add_item(ScrimButton(sid, "reopen", tx(lang, "เปิดหาใหม่", "Reopen"), "🔓", discord.ButtonStyle.secondary))
+    view.add_item(ScrimButton(sid, "cancel", tx(lang, "ยกเลิก", "Cancel"), "🗑️", discord.ButtonStyle.danger))
     return view
 
 
@@ -93,12 +108,13 @@ class ScrimButton(discord.ui.DynamicItem[discord.ui.Button],
         await cog.handle_button(interaction, self.sid, self.act)
 
 
-class OpponentModal(discord.ui.Modal, title="✅ ได้คู่ซ้อมแล้ว!"):
-    opponent = discord.ui.TextInput(label="ชื่อทีมคู่ซ้อม", max_length=50, placeholder="เช่น Tigers FC")
-
-    def __init__(self, sid: int):
-        super().__init__()
+class OpponentModal(discord.ui.Modal):
+    def __init__(self, sid: int, lang: str = "th"):
+        super().__init__(title=tx(lang, "✅ ได้คู่ซ้อมแล้ว!", "✅ Opponent found!"))
         self.sid = sid
+        self.opponent = discord.ui.TextInput(label=tx(lang, "ชื่อทีมคู่ซ้อม", "Opponent team name"), max_length=50,
+                                             placeholder=tx(lang, "เช่น Tigers FC", "e.g. Tigers FC"))
+        self.add_item(self.opponent)
 
     async def on_submit(self, interaction: discord.Interaction):
         cog: Scrims = interaction.client.get_cog("Scrims")
@@ -120,43 +136,53 @@ class Scrims(commands.Cog):
         self.scheduler.cancel()
 
     # ═════════════ /scrim ═════════════
-    @app_commands.command(name="scrim", description="🎮 ประกาศหาทีมอุ่นเครื่อง + แท็ก @Scrim Ping")
-    @app_commands.describe(time="เวลา เช่น 21:00, พรุ่งนี้ 20:30, 25/12 21:00",
-                           mode="โหมดการแข่ง", note="รายละเอียดเพิ่มเติม เช่น แรงค์, เซิร์ฟเวอร์, กติกา")
+    @app_commands.command(
+        name="scrim",
+        description=bi("Post a scrim request + ping @Scrim Ping", "ประกาศหาทีมอุ่นเครื่อง + แท็ก @Scrim Ping"))
+    @app_commands.describe(time=bi("Time, e.g. 21:00, tomorrow 20:30, 25/12 21:00", "เวลา เช่น 21:00, พรุ่งนี้ 20:30"),
+                           mode=bi("Match mode", "โหมดการแข่ง"),
+                           note=bi("Extra details: rank, server, rules", "รายละเอียดเพิ่มเติม เช่น แรงค์ เซิร์ฟเวอร์ กติกา"))
     @app_commands.choices(mode=[app_commands.Choice(name=m, value=m) for m in config.SCRIM_MODES])
+    @lang_option
     @staff_only()
     async def scrim(self, interaction: discord.Interaction, time: str,
-                    mode: app_commands.Choice[str], note: str | None = None):
+                    mode: app_commands.Choice[str], note: str | None = None,
+                    language: Optional[app_commands.Choice[str]] = None):
+        lang = resolve(self.db, interaction, language)
         try:
-            start = parse_time(time, config.TZ)
+            start = parse_time(time, config.TZ, lang=lang)
         except TimeParseError as e:
             return await send(interaction, embed=err(str(e)))
         if start.timestamp() < _now():
-            return await send(interaction, embed=err("เวลานี้ผ่านไปแล้ว"))
+            return await send(interaction, embed=err(tx(lang, "เวลานี้ผ่านไปแล้ว", "That time has already passed.")))
 
         guild = interaction.guild
         channel = find_channel(guild, "scrims")
         if not can_send(channel, guild.me):
             channel = interaction.channel
         sid = self.db.add_scrim(guild.id, channel.id, interaction.user.id, int(start.timestamp()),
-                                mode.value, trunc(note, 300) if note else None)
+                                mode.value, trunc(note, 300) if note else None, lang)
         scrim = self.db.get_scrim(sid)
 
         role = find_role(guild, "scrim_ping")
         ping = f"{role.mention} " if role else ""
         msg = await channel.send(
-            content=f"{ping}📢 หาทีมอุ่นเครื่อง **{mode.value}** เวลา {ts(start, 't')} — ใครว่างกด 🙋 เลย!",
+            content=ping + tx(lang, f"📢 หาทีมอุ่นเครื่อง **{mode.value}** เวลา {ts(start, 't')} — ใครว่างกด 🙋 เลย!",
+                              f"📢 Scrim wanted: **{mode.value}** at {ts(start, 't')} — free? Press 🙋!"),
             embed=build_embed(guild, scrim, []), view=build_view(scrim),
             allowed_mentions=discord.AllowedMentions(roles=True),
         )
         self.db.set_scrim_message(sid, msg.id)
-        await send(interaction, embed=ok(f"ประกาศหาทีมอุ่นเครื่องแล้ว → {msg.jump_url}"))
+        await send(interaction, embed=ok(tx(lang, f"ประกาศหาทีมอุ่นเครื่องแล้ว → {msg.jump_url}",
+                                            f"Scrim request posted → {msg.jump_url}")))
 
-    # ═════════════ ปุ่ม ═════════════
+    # ═════════════ ปุ่ม / Buttons ═════════════
     async def handle_button(self, interaction: discord.Interaction, sid: int, act: str):
         scrim = self.db.get_scrim(sid)
         if not scrim or scrim["status"] not in ("open", "closed"):
-            return await send(interaction, embed=err("ประกาศนี้ปิดไปแล้ว"))
+            return await send(interaction, embed=err(tx(resolve(self.db, interaction),
+                                                        "ประกาศนี้ปิดไปแล้ว", "This scrim post is closed.")))
+        lang = _lang(scrim)
         user = interaction.user
         is_host = user.id == scrim["host_id"] or is_staff(user)
 
@@ -164,9 +190,10 @@ class Scrims(commands.Cog):
             self.db.toggle_scrim_player(sid, user.id, user.display_name)
             return await self.refresh(interaction, sid)
         if not is_host:
-            return await send(interaction, embed=err("เฉพาะโฮสต์หรือสตาฟฟ์เท่านั้น"))
+            return await send(interaction, embed=err(tx(lang, "เฉพาะโฮสต์หรือสตาฟฟ์เท่านั้น",
+                                                        "Only the host or staff can do that.")))
         if act == "confirm":
-            return await interaction.response.send_modal(OpponentModal(sid))
+            return await interaction.response.send_modal(OpponentModal(sid, lang))
         if act == "reopen":
             self.db.reopen_scrim(sid)
         elif act == "cancel":
@@ -179,7 +206,7 @@ class Scrims(commands.Cog):
         await interaction.response.edit_message(embed=build_embed(interaction.guild, scrim, players),
                                                 view=build_view(scrim))
 
-    # ═════════════ แจ้งเตือน / หมดเวลา ═════════════
+    # ═════════════ แจ้งเตือน / หมดเวลา / Reminders & expiry ═════════════
     @tasks.loop(minutes=1)
     async def scheduler(self):
         now = _now()
@@ -189,20 +216,24 @@ class Scrims(commands.Cog):
             channel = self.bot.get_channel(scrim["channel_id"])
             if not isinstance(channel, discord.TextChannel):
                 continue
+            lang = _lang(scrim)
             players = self.db.scrim_players(scrim["id"])
             mentions = " ".join({f"<@{scrim['host_id']}>", *(f"<@{p['user_id']}>" for p in players)})
+            opp = scrim["opponent"] or tx(lang, "คู่ซ้อม", "opponent")
             embed = make_embed(
                 channel.guild, "SCRIM FINDER", color=Color.GOLD,
-                title=f"⏰  สกริมกำลังจะเริ่ม {ts(scrim['start_ts'], 'R')}!",
-                description=(f"⚔️ vs **{scrim['opponent'] or 'คู่ซ้อม'}**  ·  🎯 {scrim['mode']}\n"
-                             f"🕘 {ts(scrim['start_ts'], 't')}  — เข้าห้องเตรียมตัวได้เลย 🔥"),
+                title=tx(lang, f"⏰  สกริมกำลังจะเริ่ม {ts(scrim['start_ts'], 'R')}!",
+                         f"⏰  Scrim starts {ts(scrim['start_ts'], 'R')}!"),
+                description=(f"⚔️ vs **{opp}**  ·  🎯 {scrim['mode']}\n"
+                             f"🕘 {ts(scrim['start_ts'], 't')}  — "
+                             + tx(lang, "เข้าห้องเตรียมตัวได้เลย 🔥", "get ready, join the lobby 🔥")),
             )
             try:
                 await channel.send(content=mentions, embed=embed,
                                    reference=channel.get_partial_message(scrim["message_id"]),
                                    mention_author=False)
             except discord.HTTPException:
-                log.warning("ส่งแจ้งเตือนสกริม #%s ไม่ได้", scrim["id"])
+                log.warning("ส่งแจ้งเตือนสกริม #%s ไม่ได้ / couldn't send scrim reminder #%s", scrim["id"], scrim["id"])
 
         for scrim in self.db.scrims_to_expire(now):
             self.db.set_scrim_status(scrim["id"], "expired")
